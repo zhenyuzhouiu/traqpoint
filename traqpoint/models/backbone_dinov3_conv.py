@@ -28,14 +28,10 @@ class DINOV3ViTB16Backbone(nn.Module):
         dinov3_repo_path = "./third_party/facebookresearch_dinov3_main"
         _require_path(dinov3_repo_path, "third-party repo (DINOv3)")
 
-
         self.dino = torch.hub.load(
-            dinov3_repo_path,
-            'dinov3_convnext_base',
-            source='local',
-            pretrained=False
+            dinov3_repo_path, "dinov3_convnext_base", source="local", pretrained=False
         )
-        self.checkpoint_path = "./third_party/dinov3_convnext_base_pretrain_lvd1689m-801f2ba9.pth"
+        self.checkpoint_path = "./third_party/dinov3_convnext_base_pretrain_lvd1689m-801f2ba9.pth"  # using the pretrained DINOv3 ConvNetXT base model
         checkpoint = torch.load(self.checkpoint_path, weights_only=True)
         self.dino.load_state_dict(checkpoint, strict=True)
 
@@ -49,11 +45,15 @@ class DINOV3ViTB16Backbone(nn.Module):
         #     pretrained=True
         # )
 
+        # Freeze the parameters of DINOv3
         for param in self.dino.parameters():
             param.requires_grad_(False)
 
-        assert hasattr(self.dino, 'stages') and len(self.dino.stages) == 4, "Backbone is not a ConvNeXt model"
+        assert (
+            hasattr(self.dino, "stages") and len(self.dino.stages) == 4
+        ), "Backbone is not a ConvNeXt model"
 
+        # Trainable parameters of unfreeze stages
         unfreeze_stages = [0, 1, 2, 3]
         for stage_idx in unfreeze_stages:
             current_stage = self.dino.stages[stage_idx]
@@ -69,10 +69,13 @@ class DINOV3ViTB16Backbone(nn.Module):
         self.num_channels = [128, 256, 512, 1024]
         self.strides = [4, 8, 16, 32]
 
-        self.transform = T.Compose([
-            T.ToTensor(),
-            T.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
-        ])
+        # TODO by Zhenyu at 2026.12.7: The mean and std of palmprint image is different with the nature image.
+        self.transform = T.Compose(
+            [
+                T.ToTensor(),
+                T.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
+            ]
+        )
 
     def _get_dino_input_size(self, original_size: Tuple[int, int]) -> Tuple[int, int]:
         """Compute input size padded to a multiple of the patch size (16)."""
@@ -82,7 +85,14 @@ class DINOV3ViTB16Backbone(nn.Module):
         return dino_h, dino_w
 
     def forward(self, tensor_list: NestedTensor):
-        """Extract multi-scale features from DINOv3 ConvNeXt backbone."""
+        """_summary_
+
+        Args:
+            tensor_list (NestedTensor): _description_
+
+        Returns:
+            List: [NestedTensor(feat, m) for feat, m in zip(features, masks)]
+        """
         imgs = tensor_list.tensors
         B, _, H, W = imgs.shape
         device = imgs.device
@@ -92,15 +102,17 @@ class DINOV3ViTB16Backbone(nn.Module):
 
         with torch.no_grad():
             all_feats = self.dino.get_intermediate_layers(
-                processed_imgs,
-                n=self.intermediate_layers
+                processed_imgs, n=self.intermediate_layers
             )
 
         features = []
 
         stride_index = 0
         for feat in all_feats:
-            target_h, target_w = H // self.strides[stride_index], W // self.strides[stride_index]
+            target_h, target_w = (
+                H // self.strides[stride_index],
+                W // self.strides[stride_index],
+            )
             feat = feat.reshape(B, target_h, target_w, feat.shape[2])
             feat = feat.permute(0, 3, 1, 2)
             stride_index = stride_index + 1
@@ -113,11 +125,9 @@ class DINOV3ViTB16Backbone(nn.Module):
     def _preprocess_images(self, imgs, target_h, target_w):
         """Resize and normalize input images using tensor operations only."""
         resized_imgs = F.interpolate(
-            imgs,
-            size=(target_h, target_w),
-            mode='bicubic',
-            align_corners=False
+            imgs, size=(target_h, target_w), mode="bicubic", align_corners=False
         )
+        # TODO by Zhenyu at 2026.12.7: The mean and std of palmprint image is different with the nature image.
         mean = torch.tensor([0.485, 0.456, 0.406], device=imgs.device).view(1, 3, 1, 1)
         std = torch.tensor([0.229, 0.224, 0.225], device=imgs.device).view(1, 3, 1, 1)
         return (resized_imgs - mean) / std
@@ -128,12 +138,19 @@ class DINOV3ViTB16Backbone(nn.Module):
 
         stride_index = 0
         for _ in range(self.num_layers):
-            target_h, target_w = orig_h // self.strides[stride_index], orig_w // self.strides[stride_index]
-            mask_down = F.interpolate(
-                original_mask.float().unsqueeze(1),
-                size=(target_h, target_w),
-                mode='bilinear'
-            ).squeeze(1).bool()
+            target_h, target_w = (
+                orig_h // self.strides[stride_index],
+                orig_w // self.strides[stride_index],
+            )
+            mask_down = (
+                F.interpolate(
+                    original_mask.float().unsqueeze(1),
+                    size=(target_h, target_w),
+                    mode="bilinear",
+                )
+                .squeeze(1)
+                .bool()
+            )
             masks.append(mask_down)
             stride_index = stride_index + 1
         return masks
@@ -154,14 +171,11 @@ class Joiner(nn.Sequential):
 def build_backbone(config):
     """Build the DINOv3 ConvNeXt feature extractor with positional encoding."""
     position_embedding = PositionEmbeddingSine(
-        num_pos_feats=config['hidden_dim'] // 2,
-        temperature=10000,
-        normalize=True
+        num_pos_feats=config["hidden_dim"] // 2, temperature=10000, normalize=True
     )
 
-    backbone = DINOV3ViTB16Backbone(
-        intermediate_layers=[0, 1, 2, 3]
-    )
+    # Return [NestedTensor(feat, m) for feat, m in zip(features, masks)]
+    backbone = DINOV3ViTB16Backbone(intermediate_layers=[0, 1, 2, 3])
 
     model = Joiner(backbone, position_embedding)
     return model

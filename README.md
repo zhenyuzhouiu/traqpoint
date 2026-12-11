@@ -74,8 +74,7 @@ Create an environment (Python 3.10+ recommended), then install dependencies:
 pip install -r requirements.txt
 ```
 
-Notes:
-- `hloc` and `pycolmap` are only required for the SfM demo (`demo_sfm.py`). If you only run training/benchmarks, you may omit them.
+For the optional SfM demo, install HLoc as described in the [SfM instructions](#structure-from-motion-sfm-test).
 
 ---
 ## Third-party dependencies
@@ -90,7 +89,7 @@ bash scripts/setup_third_party.sh
 
 After running the setup script, the following subdirectories will be created in `./third_party/`:
 - `facebookresearch_dinov3_main` - DINOv3 model repository
-- `Hierarchical-Localization-master` - Hierarchical Localization library
+- `Hierarchical-Localization` - Hierarchical Localization library
 - `LightGlue` - LightGlue feature matching library
 
 2) Place required weight files into `./third_party/` (see `docs/THIRD_PARTY.md`).
@@ -117,10 +116,28 @@ The descriptor training stage uses the standard MegaDepth dataset.
     ```bash
     /path/to/megadepth/
     ├── megadepth_indices   # indices
+        ├── scene_info_0.1_0.7  # ['image_paths', 'depth_paths', 'intrinsics', 'poses', 'pair_infos']
+        ├── sequence_indices_0.1_0.7_s5  # ['sequence_infos', 'sequence_scores', 'image_paths', 'depth_paths', 'intrinsics', 'poses']
     ├── depth_undistorted   # depth maps
     ├── Undistorted_SfM     # images and poses
     └── scene_info          # indices for training
     ```
+The intrinsics contains the intrinsic camera parameter with \[
+K =
+\begin{bmatrix}
+f_x & 0 & c_x\\
+0 & f_y & c_y\\
+0 & 0 & 1
+\end{bmatrix}
+\] which can also be regarded as K. For the pose, it represents the world coordinate to the camera coordinate with \[
+\text{pose}_i =
+\begin{bmatrix}
+R_i & t_i\\
+0\;0\;0 & 1
+\end{bmatrix},
+\qquad
+P_{\mathrm{cam}\,i}=R_iP_{\mathrm{world}}+t_i
+\]
 
 **2. Sequence Generation for Stage-2 (Keypoint Training)**
 
@@ -221,11 +238,17 @@ python -m benchmarks.visual_odometry.demo_vo_evaluator \
 
 ---
 ## Structure from Motion (SfM) Test
+- Install HLoc from the project's pinned submodule. This also installs its `pycolmap` dependency.
+
+```bash
+git submodule update --init --recursive -- third_party/Hierarchical-Localization
+python -m pip install -e ./third_party/Hierarchical-Localization
+```
+
 - SfM reconstruction script:
 ```bash
 python demo_sfm.py
 ```
-- **Dependency**: Requires an `hloc` (hierarchical localization) environment.
 - **Supported Datasets**:
   - Madrid_Metropolis
   - Gendarmenmarkt

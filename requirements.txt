@@ -11,7 +11,3 @@ Pillow==10.1.0
 # Plotting & Progress
 matplotlib>=3.8.0
 tqdm==4.66.0
-
-# Structure from Motion (SfM) Dependencies
-hloc>=1.5
-pycolmap

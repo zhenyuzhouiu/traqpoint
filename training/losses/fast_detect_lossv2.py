@@ -19,6 +19,17 @@ import torch.nn as nn
 
 
 def get_expert_keypoints_and_heatmap(images_tensor, fast_threshold=20, nonmaxSuppression=True, gauss_sigma=2.0):
+    """ Generate keypoint heatmap by using GaussianBlue on keypoint map of FastFeatureDetector
+
+    Args:
+        images_tensor (_type_): _description_
+        fast_threshold (int, optional): _description_. Defaults to 20.
+        nonmaxSuppression (bool, optional): _description_. Defaults to True.
+        gauss_sigma (float, optional): _description_. Defaults to 2.0.
+
+    Returns:
+        _type_: _description_
+    """
    
     B, C, H, W = images_tensor.shape
     device = images_tensor.device
@@ -55,6 +66,7 @@ def get_expert_keypoints_and_heatmap(images_tensor, fast_threshold=20, nonmaxSup
             kernel_size = int(6 * gauss_sigma + 1)
             if kernel_size % 2 == 0:
                 kernel_size += 1
+            # using GaussianBlue to the get the heatmap
             temp_heatmap_np = cv2.GaussianBlur(temp_heatmap_np, (kernel_size, kernel_size), gauss_sigma)
             
           
@@ -66,6 +78,11 @@ def get_expert_keypoints_and_heatmap(images_tensor, fast_threshold=20, nonmaxSup
     return target_heatmaps
 
 class SupervisionLoss(nn.Module):
+    """MSE loss between the predicted heatmap with target heatmap
+
+    Args:
+        nn (_type_): _description_
+    """
     
     def __init__(self):
         super().__init__()

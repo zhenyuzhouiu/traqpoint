@@ -169,6 +169,26 @@ def plot_matches(image0, image1, kpts0, kpts1, radius=2, color=(255, 0, 0), mcol
 
 
 def interpolate_depth(pos, depth):
+    """
+    Before interpolation, the pos is filtered by the valid corners and valid depth. Then based on the bilinear interpolation, the depth of pos are interpolated by the distance weight on the depth map based on the position. 
+
+    Args:
+        pos (_type_): [N, 2] with n points
+        depth (_type_): a depth map with [h,w]
+
+    Raises:
+        EmptyTensorError: _description_
+        EmptyTensorError: _description_
+
+    Returns:
+        [
+            interpolated_depth, # interpolated_depth: valid interpolated depth
+            pos, valid position (keypoint)
+            ids, indices of valid position based on the valid corners and valid depth (keypoint)
+            ids_valid_corners, 
+            ids_valid_depth
+        ](List): _description_
+    """
     pos = pos.t()[[1, 0]]  # Nx2 -> 2xN; w,h -> h,w(i,j)
 
     # =============================================== from d2-net
@@ -182,6 +202,7 @@ def interpolate_depth(pos, depth):
     j = pos[1, :].detach()  # TODO: changed here
 
     # Valid corners
+    # region
     i_top_left = torch.floor(i).long()
     j_top_left = torch.floor(j).long()
     valid_top_left = torch.min(i_top_left >= 0, j_top_left >= 0)
@@ -218,8 +239,10 @@ def interpolate_depth(pos, depth):
     if ids.size(0) == 0:
         # raise ValueError('empty tensor: ids')
         raise EmptyTensorError
+    # endregion
 
     # Valid depth
+    # region
     valid_depth = torch.min(torch.min(depth[i_top_left, j_top_left] > 0,
                                       depth[i_top_right, j_top_right] > 0),
                             torch.min(depth[i_bottom_left, j_bottom_left] > 0,
@@ -242,6 +265,7 @@ def interpolate_depth(pos, depth):
     if ids.size(0) == 0:
         # raise ValueError('empty tensor: ids')
         raise EmptyTensorError
+    # endregion
 
     # Interpolation
     i = i[ids]
@@ -311,14 +335,21 @@ def warp_homography(kpts0, params):
 
 def project(points3d, K):
     """
-    project 3D points to image plane
+    Project 3D points to image plane according to the following equations:
+    1), K = [[f_x, 0, c_x], [0, f_y, c_y], [0, 0, 1]]
+    2), u = f_x X / Z + c_x, v = f_y Y / Z + c_y
+    
+    Inverse, if the (u,v) pixel and depth Z are known, the corresponding (X, Y, Z) under the camera coordinates:
+    1). X = (u - c_x) Z / f_x, Y = (v - c_y) Z / f_y
 
     Args:
         points3d: [N,3]
         K: [3,3]
 
     Returns:
-        uv, (u,v), [N,2]
+        uv01: with [N,2] shape and 
+        z01: with [N, 1] that contains the Z component
+        
     """
     if type(K) == torch.Tensor:
         zuv1 = torch.einsum('jk,nk->nj', K, points3d)  # z*(u,v,1) = K*points3d -> [N,3]
@@ -333,7 +364,9 @@ def project(points3d, K):
 
 def unproject(uv, d, K):
     """
-    unproject pixels uv to 3D points
+    Unproject pixels uv to 3D points based on the following equation:
+    1). K = [[f_x, 0, c_x], [0, f_y, c_y], [0, 0, 1]]
+    2). X = (u - c_x) Z / f_x, Y = (v - c_y) Z / f_y
 
     Args:
         uv: [N,2]
@@ -358,6 +391,27 @@ def unproject(uv, d, K):
 
 
 def warp_se3(kpts0, params):
+    """ 
+    1). input kpts0 is used to interpolate the depth and estimated the valid index (valid corners & valid depth), and return the kpts0_valid, ids0, ids0_valid_corners, ids0_valid_depth, z0_valid;
+    2). The 2D kpts0_valid, z0_valid, and intrinsic0 are used the estimate the 3D points under the camera0;
+    3). The 3D points bpoints3d0 are projected to camera1 by pose01, and the corresponding pixel value uv01 also estiamted by intrinsic1;
+    4). The valid uv01 also estimated by following the step1;
+    5). Then the valid kpts0 should be valid both at the camera0 and camera1, and the difference of depth between projected and interpolated should be small 0.05
+
+    Args:
+        kpts0 (_type_): [N, 2]
+        params (Dict): A dictionary contains the intrinsic and external camera parameters, and the trasformation between camera 0 and camera 1
+
+    Raises:
+        EmptyTensorError: _description_
+
+    Returns:
+        kpts0_valid (_type_): _description_
+        kpts01_valid (_type_): _description_
+        ids_valid (_type_): _description_
+        ids_out (_type_): torch.cat([ids_outside, ids_occlude])
+         
+    """
     pose01 = params['pose01']  # relative motion
     bbox0 = params['bbox0']  # row, col
     bbox1 = params['bbox1']
@@ -366,8 +420,12 @@ def warp_se3(kpts0, params):
     intrinsics0 = params['intrinsics0']
     intrinsics1 = params['intrinsics1']
 
+    # 1) Interpolate the depth of the kpts0
+    # 2) warp the 3D points from camera 0 to camera 1 by the pose01
+    # 3) project the 3D points to pixel under the camera 1 to get the uv01
+    # region
     # kpts0_valid: valid kpts0
-    # z0_valid: depth of valid kpts0
+    # z0_valid: depth of valid kpts0 by bilinear interpolation
     # ids0: the indices of valid kpts0 ( valid corners and valid depth)
     # ids0_valid_corners: the valid indices of kpts0 in image ( 0<=x<w, 0<=y<h )
     # ids0_valid_depth: the valid indices of kpts0 with valid depth ( depth > 0 )
@@ -388,7 +446,10 @@ def warp_se3(kpts0, params):
     buv01, z01 = project(bpoints3d01, intrinsics1)  # uv: [:,2], (h,w); z1: [N]
 
     uv01 = buv01 - bbox1[None, [1, 0]] - .5
+    # endregion
 
+    # 1). Interpolate the depth of uv01 and estimate the ids01_valid_corners and ids01_valid_depth
+    # region
     # kpts01_valid: valid kpts01
     # z01_valid: depth of valid kpts01
     # ids01: the indices of valid kpts01 ( valid corners and valid depth)
@@ -396,7 +457,7 @@ def warp_se3(kpts0, params):
     # ids01_valid_depth: the valid indices of kpts01 with valid depth ( depth > 0 )
     z01_interpolate, kpts01_valid, ids01, ids01_valid_corners, ids01_valid_depth = interpolate_depth(uv01, depth1)
 
-    outimage_mask = torch.ones(ids0.shape[0], device=ids0.device).bool()
+    outimage_mask = torch.ones(ids0.shape[0], device=ids0.device).bool() # the ids01.shape = uv01.shape[0]
     outimage_mask[ids01_valid_corners] = 0
     ids01_invalid_corners = torch.arange(0, ids0.shape[0], device=ids0.device)[outimage_mask]
     ids_outside = ids0[ids01_invalid_corners]
@@ -406,6 +467,7 @@ def warp_se3(kpts0, params):
     kpts0_valid = kpts0_valid[ids01]
     z01_proj = z01[ids01]
 
+    # TODO by Zhenyu at 2026.12.8: The threshold should be depend on the 3D object or should be fixed like current version?
     inlier_mask = torch.abs(z01_proj - z01_interpolate) < 0.05
 
     # indices of kpts01 with occlusion
@@ -454,6 +516,15 @@ def scale_intrinsics(K, scales):
 
 
 def warp_points3d(points3d0, pose01):
+    """Warp the 3D points under the camera 0 coordinate to the camera 1 coordinate by using the pose01 (camera 0 to world coordinate to camera 1 coordinate)
+
+    Args:
+        points3d0 (_type_): _description_
+        pose01 (_type_): _description_
+
+    Returns:
+        points3d01(_type_): _description_
+    """
     points3d0_homo = np.concatenate((points3d0, np.ones(points3d0.shape[0])[:, np.newaxis]), axis=1)  # [:,4]
 
     points3d01_homo = np.einsum('jk,nk->nj', pose01, points3d0_homo)  # [N,4]
@@ -463,6 +534,16 @@ def warp_points3d(points3d0, pose01):
 
 
 def unproject_depth(depth, K):
+    """Unproject the depth to the 3D points under the camera coordinate by using the intrinsic camera parameters. If the depth and depth of 3D point are bigger than 0, then the 3D points are valid.
+
+    Args:
+        depth (_type_): _description_
+        K (_type_): _description_
+
+    Returns:
+        points3d(_type_): _description_
+        valid(_type_): Based on the depth value, if the depth is bigger than 0, the corresponding pixels and 3D points are valid
+    """
     h, w = depth.shape
 
     wh_range = np.mgrid[0:w, 0:h].transpose(2, 1, 0)  # [H,W,2]
@@ -492,13 +573,18 @@ def project_depth_nn_python(uv, z, depth):
             depth[y, x] = z[idx]
     return depth
 
-
 def project_nn(uv, z, depth):
+    """ According to uv01 value, fill the corresponding z depth value
+
+    Args:
+        uv (_type_): pixel coordinates [N,2]
+        z (_type_): projected depth (xyz -> z) [N]
+        depth (_type_): output depth array: [h,w]
+
+    Returns:
+        _type_: _description_
     """
-    uv: pixel coordinates [N,2]
-    z: projected depth (xyz -> z) [N]
-    depth: output depth array: [h,w]
-    """
+
     if nn_cython:
         return project_depth_nn_cython(uv.astype(np.float64),
                                        z.astype(np.float64),
@@ -508,6 +594,18 @@ def project_nn(uv, z, depth):
 
 
 def warp_depth(depth0, intrinsics0, intrinsics1, pose01, shape1):
+    """The depth0 contains the depth value of each 2D pixel
+
+    Args:
+        depth0 (_type_): The shape of the depth0 would be like [H, W]
+        intrinsics0 (_type_): [3,3] the intrinsic camera parameters
+        intrinsics1 (_type_): [3,3]
+        pose01 (_type_): [4,4] the external camera parameters
+        shape1 (_type_): _description_
+
+    Returns:
+        _type_: _description_
+    """
     points3d0, valid0 = unproject_depth(depth0, intrinsics0)  # [:,3]
     points3d0 = points3d0[valid0]
 

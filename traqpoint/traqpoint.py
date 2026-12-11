@@ -45,6 +45,14 @@ class TraqPoint(nn.Module):
         self.set_softdetect(top_k=self.top_k, scores_th=0.01)
         
     def forward(self, samples: NestedTensor):
+        """_summary_
+
+        Args:
+            samples (NestedTensor): _description_
+
+        Returns:
+            _type_: _description_
+        """
         if not isinstance(samples, NestedTensor):
             samples = nested_tensor_from_tensor_list(samples)
 

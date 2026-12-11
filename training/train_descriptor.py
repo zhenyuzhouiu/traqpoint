@@ -1,19 +1,26 @@
+import warnings
+
+warnings.filterwarnings(action="ignore", category=Warning)
+
 import argparse
 import os
+import sys
 import time
-from pathlib import Path
-
 import torch
+import numpy as np
 import torch.distributed as dist
 import torch.nn.functional as F
+
+from pathlib import Path
 from torch import optim
 from torch.utils.data import DataLoader, DistributedSampler, RandomSampler
 from torch.utils.tensorboard import SummaryWriter
 from torch.optim.lr_scheduler import MultiStepLR, StepLR
 from datetime import timedelta
 from tqdm import tqdm
-import numpy as np
 
+root_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, root_path)
 from traqpoint.traqpoint import build
 from traqpoint.traqpoint_helper import traqpoint_helper
 from traqpoint.dataset.megadepth.megadepth import MegaDepthDataset
@@ -26,38 +33,57 @@ from traqpoint.utils import read_config
 torch.backends.cudnn.benchmark = True
 torch.backends.cudnn.deterministic = True
 
+
 def parse_arguments():
-    parser = argparse.ArgumentParser(description="TraqPoint descriptor training (Stage-1)")
-    parser.add_argument('--megadepth_root_path', type=str, default='/high_perf_store3/evad-autolabeling/lihao_data/lyp-data/megadepth')
-    parser.add_argument('--test_data_root', type=str, default='/high_perf_store3/world-model/liuyepeng/data/open_source/test_data/megadepth_test_1500')
-    parser.add_argument('--ckpt_save_path', type=str, required=True)
-    parser.add_argument('--model_name', type=str, default='TraqPoint')
-    parser.add_argument('--batch_size', type=int, default=4)
-    parser.add_argument('--lr', type=float, default=1e-4)
-    parser.add_argument('--gamma_steplr', type=float, default=0.5)
-    parser.add_argument('--training_res', type=int, default=800)
-    parser.add_argument('--save_ckpt_every', type=int, default=1000)
-    parser.add_argument('--test_every_iter', type=int, default=6000)
-    parser.add_argument('--weights', type=str, default=None)
-    parser.add_argument('--num_encoder_layers', type=int, default=4)
-    parser.add_argument('--enc_n_points', type=int, default=8)
-    parser.add_argument('--num_feature_levels', type=int, default=4)
-    parser.add_argument('--epochs', type=int, default=12)
-    parser.add_argument('--distributed', action='store_true', default=False)
-    parser.add_argument('--config_path', type=str, default='./configs/default.yaml')
+    parser = argparse.ArgumentParser(
+        description="TraqPoint descriptor training (Stage-1)"
+    )
+    parser.add_argument(
+        "--megadepth_root_path",
+        type=str,
+        default="/home/zhenyu/Desktop/OpenSource/traqpoint/outputs/mini_demo/train",
+    )
+    parser.add_argument(
+        "--test_data_root",
+        type=str,
+        default="/home/zhenyu/Desktop/OpenSource/traqpoint/outputs/mini_demo/test",
+    )
+    parser.add_argument(
+        "--ckpt_save_path",
+        type=str,
+        default="/home/zhenyu/Desktop/OpenSource/traqpoint/outputs/mini_demo/stage1",
+    )
+    parser.add_argument("--model_name", type=str, default="TraqPoint")
+    parser.add_argument("--batch_size", type=int, default=4)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--gamma_steplr", type=float, default=0.5)
+    parser.add_argument("--training_res", type=int, default=128)
+    parser.add_argument("--save_ckpt_every", type=int, default=12)
+    parser.add_argument("--test_every_iter", type=int, default=6000)
+    parser.add_argument("--weights", type=str, default=None)
+    parser.add_argument("--num_encoder_layers", type=int, default=4)
+    parser.add_argument("--enc_n_points", type=int, default=8)
+    parser.add_argument("--num_feature_levels", type=int, default=4)
+    parser.add_argument("--epochs", type=int, default=12)
+    parser.add_argument("--distributed", action="store_true", default=False)
+    parser.add_argument(
+        "--config_path",
+        type=str,
+        default="/home/zhenyu/Desktop/OpenSource/traqpoint/configs/default.yaml",
+    )
+    parser.add_argument("--device", type=str, default="cpu")
     args = parser.parse_args()
     return args
 
-args = parse_arguments()
 
 class Trainer:
     def __init__(self, rank, args=None):
         config = read_config(args.config_path)
-        config['num_encoder_layers'] = args.num_encoder_layers
-        config['enc_n_points'] = args.enc_n_points
-        config['num_feature_levels'] = args.num_feature_levels
-        config['train_detector'] = False
-        config['weights'] = args.weights
+        config["num_encoder_layers"] = args.num_encoder_layers
+        config["enc_n_points"] = args.enc_n_points
+        config["num_feature_levels"] = args.num_feature_levels
+        config["train_detector"] = False
+        config["weights"] = args.weights
 
         if args.distributed:
             assert torch.cuda.is_available()
@@ -67,13 +93,13 @@ class Trainer:
                 world_size=args.n_gpus,
                 rank=device,
                 init_method="file://" + str(args.lock_file),
-                timeout=timedelta(seconds=2000)
+                timeout=timedelta(seconds=2000),
             )
             torch.cuda.set_device(device)
             batch_size = int(args.batch_size / args.n_gpus)
             self.n_gpus = args.n_gpus
         else:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
+            device = args.device
             batch_size = args.batch_size
         print(f"Using device {device}")
 
@@ -83,7 +109,7 @@ class Trainer:
         self.seed = 0
         self.set_seed(self.seed)
 
-        model = build(config)
+        model = build(config)  # TraqPoint
         if args.distributed:
             model = torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)
             self.model = torch.nn.parallel.DistributedDataParallel(
@@ -98,31 +124,43 @@ class Trainer:
         self.best = -1.0
         self.batch_size = batch_size
         self.epochs = args.epochs
-        self.opt = optim.AdamW(filter(lambda x: x.requires_grad, self.model.parameters()), lr=args.lr, weight_decay=1e-4)
+        self.opt = optim.AdamW(
+            filter(lambda x: x.requires_grad, self.model.parameters()),
+            lr=args.lr,
+            weight_decay=1e-4,
+        )
         self.DescriptorLoss = DescriptorLoss(inv_temp=20)
         self.benchmark = MegaDepthPoseMNNBenchmark(data_root=args.test_data_root)
 
         train_base = f"{args.megadepth_root_path}/megadepth_indices"
         train_npz_root = f"{train_base}/scene_info_0.1_0.7"
         self.TRAINVAL_DATA_SOURCE = args.megadepth_root_path
-        self.npz_paths = list(Path(train_npz_root).glob('*.npz'))
+        self.npz_paths = list(Path(train_npz_root).glob("*.npz"))  # a list of npz paths
         self.epoch = 0
         self.create_data_loader()
 
         self.ckpt_save_path = Path(args.ckpt_save_path)
         os.makedirs(self.ckpt_save_path, exist_ok=True)
-        os.makedirs(self.ckpt_save_path / 'logdir', exist_ok=True)
+        os.makedirs(self.ckpt_save_path / "logdir", exist_ok=True)
         self.save_ckpt_every = args.save_ckpt_every
         if rank == 0:
-            self.writer = SummaryWriter(str(self.ckpt_save_path) + f'/logdir/{args.model_name}_' + time.strftime("%Y_%m_%d-%H_%M_%S"))
+            self.writer = SummaryWriter(
+                str(self.ckpt_save_path)
+                + f"/logdir/{args.model_name}_"
+                + time.strftime("%Y_%m_%d-%H_%M_%S")
+            )
         else:
             self.writer = None
         self.model_name = args.model_name
 
         if args.distributed:
-            self.scheduler = MultiStepLR(self.opt, milestones=[2, 5, 8, 11], gamma=args.gamma_steplr)
+            self.scheduler = MultiStepLR(
+                self.opt, milestones=[2, 5, 8, 11], gamma=args.gamma_steplr
+            )
         else:
-            self.scheduler = StepLR(self.opt, step_size=args.test_every_iter, gamma=args.gamma_steplr)
+            self.scheduler = StepLR(
+                self.opt, step_size=args.test_every_iter, gamma=args.gamma_steplr
+            )
 
     def set_seed(self, seed):
         np.random.seed(seed)
@@ -132,25 +170,81 @@ class Trainer:
             torch.cuda.manual_seed_all(seed)
 
     def create_data_loader(self):
+        """
+        Build the DataLoader by the MegaDepthDataset which return a dictionary:
+        ret(Dict): {
+            "image0": image1,
+            "image1": image2,
+            "angle": 0,
+            "overlap": self.pair_infos[idx][1],
+            "warp01_params": {
+                "mode": "se3",
+                "width": self.image_size if self.train else image1.shape[2],
+                "height": self.image_size if self.train else image1.shape[1],
+                "pose01": torch.from_numpy(pose12.astype(np.float32)),
+                "bbox0": torch.from_numpy(bbox1.astype(np.float32)),
+                "bbox1": torch.from_numpy(bbox2.astype(np.float32)),
+                "depth0": torch.from_numpy(depth1.astype(np.float32)),
+                "depth1": torch.from_numpy(depth2.astype(np.float32)),
+                "intrinsics0": torch.from_numpy(intrinsics1.astype(np.float32)),
+                "intrinsics1": torch.from_numpy(intrinsics2.astype(np.float32)),
+            },
+            "warp10_params": {
+                "mode": "se3",
+                "width": self.image_size if self.train else image2.shape[2],
+                "height": self.image_size if self.train else image2.shape[2],
+                "pose01": torch.from_numpy(pose21.astype(np.float32)),
+                "bbox0": torch.from_numpy(bbox2.astype(np.float32)),
+                "bbox1": torch.from_numpy(bbox1.astype(np.float32)),
+                "depth0": torch.from_numpy(depth2.astype(np.float32)),
+                "depth1": torch.from_numpy(depth1.astype(np.float32)),
+                "intrinsics0": torch.from_numpy(intrinsics2.astype(np.float32)),
+                "intrinsics1": torch.from_numpy(intrinsics1.astype(np.float32)),
+            },
+            }
+        """
         current_seed = self.seed + 42
-        mega_crop = torch.utils.data.ConcatDataset([
-            MegaDepthDataset(root=self.TRAINVAL_DATA_SOURCE, npz_path=str(path),
-                             min_overlap_score=0.1, max_overlap_score=0.7,
-                             image_size=self.training_res, num_per_scene=200,
-                             gray=False, crop_or_scale='crop', seed=current_seed)
-            for path in self.npz_paths
-        ])
-        mega_scale = torch.utils.data.ConcatDataset([
-            MegaDepthDataset(root=self.TRAINVAL_DATA_SOURCE, npz_path=str(path),
-                             min_overlap_score=0.1, max_overlap_score=0.7,
-                             image_size=self.training_res, num_per_scene=200,
-                             gray=False, crop_or_scale='scale', seed=current_seed)
-            for path in self.npz_paths
-        ])
+        mega_crop = torch.utils.data.ConcatDataset(
+            [
+                MegaDepthDataset(
+                    root=self.TRAINVAL_DATA_SOURCE,
+                    npz_path=str(path),
+                    min_overlap_score=0.1,
+                    max_overlap_score=0.7,
+                    image_size=self.training_res,
+                    num_per_scene=200,
+                    gray=False,
+                    crop_or_scale="crop",
+                    seed=current_seed,
+                )
+                for path in self.npz_paths
+            ]
+        )
+        mega_scale = torch.utils.data.ConcatDataset(
+            [
+                MegaDepthDataset(
+                    root=self.TRAINVAL_DATA_SOURCE,
+                    npz_path=str(path),
+                    min_overlap_score=0.1,
+                    max_overlap_score=0.7,
+                    image_size=self.training_res,
+                    num_per_scene=200,
+                    gray=False,
+                    crop_or_scale="scale",
+                    seed=current_seed,
+                )
+                for path in self.npz_paths
+            ]
+        )
         combined_dataset = torch.utils.data.ConcatDataset([mega_crop, mega_scale])
 
         if args.distributed:
-            sampler = DistributedSampler(combined_dataset, rank=self.rank, num_replicas=self.n_gpus, drop_last=True)
+            sampler = DistributedSampler(
+                combined_dataset,
+                rank=self.rank,
+                num_replicas=self.n_gpus,
+                drop_last=True,
+            )
         else:
             sampler = RandomSampler(combined_dataset)
 
@@ -163,7 +257,21 @@ class Trainer:
         )
 
     def unpack_stage1_outputs(self, model_out):
-        """Adapter to handle Stage-1 legacy (3-tuple) and official (5-tuple) outputs."""
+        """Adapter to handle Stage-1 legacy (3-tuple) and official (5-tuple) outputs.
+        The TraqPoint model output "feats,  matchibility,  policy_map, log_policy_map, raw_logits" while the last three is only for training the keypoint detector.
+
+        Args:
+            model_out (_type_): _description_
+
+        Raises:
+            ValueError: _description_
+            ValueError: _description_
+
+        Returns:
+            feats(torch.Tensor): feats
+            scoremap_like(torch.Tensor): For 5-tuple, the scoremap_like is the policy_map of keypoint detector head
+            hmap_like(torch.Tensor): For 5-tuple, the hmap_like is the matchibility map
+        """
         if isinstance(model_out, (list, tuple)):
             if len(model_out) == 3:
                 feats, scoremap_like, hmap_like = model_out
@@ -182,25 +290,34 @@ class Trainer:
         if self.rank != 0:
             return
         with torch.no_grad():
-            method = 'aliked'
+            method = "aliked"
             if args.distributed:
                 self.model.module.eval()
                 model_helper = traqpoint_helper(self.model.module)
             else:
                 self.model.eval()
                 model_helper = traqpoint_helper(self.model)
-            test_out = self.benchmark.benchmark(model_helper, model_name='experiment', plot_every_iter=1, plot=False, method=method)
-            auc5 = test_out['auc_5']
-            auc10 = test_out['auc_10']
-            auc20 = test_out['auc_20']
+            test_out = self.benchmark.benchmark(
+                model_helper,
+                model_name="experiment",
+                plot_every_iter=1,
+                plot=False,
+                method=method,
+            )
+            auc5 = test_out["auc_5"]
+            auc10 = test_out["auc_10"]
+            auc20 = test_out["auc_20"]
             print("Validate AUC:", auc5, auc10, auc20)
-            self.writer.add_scalar('Accuracy/auc5', auc5, total_steps)
-            self.writer.add_scalar('Accuracy/auc10', auc10, total_steps)
-            self.writer.add_scalar('Accuracy/auc20', auc20, total_steps)
+            self.writer.add_scalar("Accuracy/auc5", auc5, total_steps)
+            self.writer.add_scalar("Accuracy/auc10", auc10, total_steps)
+            self.writer.add_scalar("Accuracy/auc20", auc20, total_steps)
             if auc5 > self.best:
                 self.best = auc5
                 target = self.model.module if args.distributed else self.model
-                torch.save(target.state_dict(), str(self.ckpt_save_path / f'{self.model_name}_best.pth'))
+                torch.save(
+                    target.state_dict(),
+                    str(self.ckpt_save_path / f"{self.model_name}_best.pth"),
+                )
         self.model.train()
 
     def _inference(self, d):
@@ -208,13 +325,15 @@ class Trainer:
             for k in d.keys():
                 if isinstance(d[k], torch.Tensor):
                     d[k] = d[k].to(self.dev)
-        p1, p2 = d['image0'], d['image1']
-        positives_md_coarse = megadepth_warper.spvs_coarse(d, scale=4)
+        p1, p2 = d["image0"], d["image1"]
+        # The resolution of the descriptor map is the 1/4 of input image, therefore, the predefined mesh grid is the image_size / scale (image_size / 4)
+        # Using the predefined mesh grid to construct the correspondence by using the projection depth error, projection pixel error, valid image boundary, valid depth.
+        positives_md_coarse = megadepth_warper.spvs_coarse(d, scale=4)  # is a List
 
         with torch.no_grad():
             positives_c = positives_md_coarse
 
-        # Sync skip decision across ranks to avoid collective mismatch
+        # Sync skip decision across ranks to avoid collective mismatch due to sparse correspondences (the original is 1024, if the corresondence is less than 30, it represents a problem between the pair of images)
         is_corrupted_local = any(len(p) < 30 for p in positives_c)
         if args.distributed:
             skip_flag = torch.tensor([1 if is_corrupted_local else 0], device=self.dev)
@@ -228,13 +347,14 @@ class Trainer:
 
         out1 = self.model(p1)
         out2 = self.model(p2)
+        # feats, policy_map, matchibility
         feats1, scores_map1, hmap1 = self.unpack_stage1_outputs(out1)
         feats2, scores_map2, hmap2 = self.unpack_stage1_outputs(out2)
 
         loss_items = []
         acc_coarse_items = []
         acc_kp_items = []
-
+        # compute the loss for each batch size due to the correspondence of each image pair is different
         for b in range(len(positives_c)):
             if len(positives_c[b]) > 10000:
                 positives = positives_c[b][torch.randperm(len(positives_c[b]))[:10000]]
@@ -268,7 +388,11 @@ class Trainer:
         for epoch in range(self.epochs):
             if args.distributed:
                 self.data_loader.sampler.set_epoch(epoch)
-            pbar = tqdm(total=len(self.data_loader), desc=f"Epoch {epoch+1}/{args.epochs}") if self.rank == 0 else None
+            pbar = (
+                tqdm(total=len(self.data_loader), desc=f"Epoch {epoch+1}/{args.epochs}")
+                if self.rank == 0
+                else None
+            )
 
             for _, d in enumerate(self.data_loader):
                 loss, acc_coarse, acc_kp, nb_coarse = self._inference(d)
@@ -278,17 +402,25 @@ class Trainer:
                     continue
 
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.)
+                torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
                 self.opt.step()
                 self.opt.zero_grad()
 
                 if (total_steps + 1) % self.save_ckpt_every == 0 and self.rank == 0:
                     target = self.model.module if args.distributed else self.model
-                    torch.save(target.state_dict(), str(self.ckpt_save_path / f'{self.model_name}_{total_steps + 1}.pth'))
+                    torch.save(
+                        target.state_dict(),
+                        str(
+                            self.ckpt_save_path
+                            / f"{self.model_name}_{total_steps + 1}.pth"
+                        ),
+                    )
                     self.saved_ckpts.append(total_steps + 1)
                     if len(self.saved_ckpts) > 5:
                         old = self.saved_ckpts.pop(0)
-                        os.remove(str(self.ckpt_save_path / f'{self.model_name}_{old}.pth'))
+                        os.remove(
+                            str(self.ckpt_save_path / f"{self.model_name}_{old}.pth")
+                        )
 
                 if args.distributed:
                     torch.distributed.barrier()
@@ -298,15 +430,20 @@ class Trainer:
 
                 if pbar is not None:
                     pbar.set_description(
-                        'Loss: {:.4f} acc_coarse {:.3f} acc_kp: {:.3f} #matches_c: {:d}'.format(
-                            loss.item(), acc_coarse, acc_kp, nb_coarse)
+                        "Loss: {:.4f} acc_coarse {:.3f} acc_kp: {:.3f} #matches_c: {:d}".format(
+                            loss.item(), acc_coarse, acc_kp, nb_coarse
+                        )
                     )
                     pbar.update(1)
 
                 if self.rank == 0:
-                    self.writer.add_scalar('Loss/total', loss.item(), total_steps)
-                    self.writer.add_scalar('Accuracy/coarse_mdepth', acc_coarse, total_steps)
-                    self.writer.add_scalar('Count/matches_coarse', nb_coarse, total_steps)
+                    self.writer.add_scalar("Loss/total", loss.item(), total_steps)
+                    self.writer.add_scalar(
+                        "Accuracy/coarse_mdepth", acc_coarse, total_steps
+                    )
+                    self.writer.add_scalar(
+                        "Count/matches_coarse", nb_coarse, total_steps
+                    )
 
                 if not args.distributed:
                     self.scheduler.step()
@@ -326,10 +463,12 @@ def main_worker(rank, args):
     trainer.train()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
+    args = parse_arguments()
     if args.distributed:
         import torch.multiprocessing as mp
-        mp.set_start_method('spawn', force=True)
+
+        mp.set_start_method("spawn", force=True)
 
     if not Path(args.ckpt_save_path).exists():
         os.makedirs(args.ckpt_save_path)
